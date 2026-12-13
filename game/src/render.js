@@ -2,10 +2,14 @@
 // the side HUD (selected unit, combat forecast, turn order, battle log), the phase
 // banner and the win/lose screens. Drawing only: state in, pixels out.
 
-import { COLS, ROWS, terrainAt, terrainCharAt } from './terrain.js';
+import { COLS, ROWS, terrainAt, terrainCharAt, isPassable } from './terrain.js';
 import { TILE, BOARD_X, BOARD_Y, HUD_X, WAIT_BUTTON, END_BUTTON, RESTART_BUTTON } from './layout.js';
 import { tilesInAttackRange, targetsInRange, healTargetsInRange, enemyDangerTiles } from './pathfinding.js';
 import { currentForecast } from './game.js';
+
+function tileRect(x, y, inset) {
+  return [BOARD_X + x * TILE + inset, BOARD_Y + y * TILE + inset, TILE - inset * 2, TILE - inset * 2];
+}
 
 const INK = '#f2ead8';
 const DIM = '#9aa3b8';
@@ -18,6 +22,7 @@ export function drawGame(ctx, state, now) {
   drawBoard(ctx, state);
   drawOverlays(ctx, state);
   drawUnits(ctx, state, now);
+  drawBannerFlags(ctx, state);
   drawFloaters(ctx, state, now);
   drawCursor(ctx, state);
   drawHud(ctx, state);
@@ -54,6 +59,7 @@ function drawBoard(ctx, state) {
       ctx.fillRect(px, py, TILE, TILE);
       if ((x + y) % 2 === 0) { ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(px, py, TILE, TILE); }
       drawTerrainDetail(ctx, terrainCharAt(x, y), px, py);
+      drawTerrainCornerMark(ctx, terrainCharAt(x, y), px, py);
       ctx.strokeStyle = 'rgba(20,24,18,0.35)';
       ctx.strokeRect(px + 0.5, py + 0.5, TILE - 1, TILE - 1);
     }
@@ -111,6 +117,67 @@ function drawTerrainDetail(ctx, ch, px, py) {
   ctx.restore();
 }
 
+// A small terrain glyph in the tile's top-left corner, in addition to the art
+// behind the unit: the corner stays visible when a unit stands on the tile, so
+// a forest or hill under a unit is never mistaken for plain ground. A triangle
+// for forest, a double chevron for hill, in a lighter tone than the ground.
+function drawTerrainCornerMark(ctx, ch, px, py) {
+  if (ch === 'f') {
+    ctx.fillStyle = 'rgba(140,220,150,0.85)';
+    ctx.beginPath();
+    ctx.moveTo(px + 6, py + 2);
+    ctx.lineTo(px + 2, py + 10);
+    ctx.lineTo(px + 10, py + 10);
+    ctx.closePath();
+    ctx.fill();
+  } else if (ch === 'h') {
+    ctx.strokeStyle = 'rgba(240,215,150,0.9)';
+    ctx.lineWidth = 2;
+    for (const oy of [4, 8]) {
+      ctx.beginPath();
+      ctx.moveTo(px + 2, py + oy + 4);
+      ctx.lineTo(px + 6, py + oy);
+      ctx.lineTo(px + 10, py + oy + 4);
+      ctx.stroke();
+    }
+    ctx.lineWidth = 1;
+  }
+}
+
+// The gold banner marker: while a Banner Link forecast is on screen, a small
+// gold flag stands at the midpoint of the edge the supporter and the target
+// share — the board itself shows why the damage is higher. When the shared
+// edge is the target's bottom edge, the flag shifts along it so it never sits
+// on the target's HP strip.
+function drawBannerFlags(ctx, state) {
+  if (state.phase !== 'player' || !state.selected) return;
+  const view = currentForecast(state);
+  if (!view || view.kind !== 'attack' || !(view.linkBonus > 0)) return;
+  const target = view.target;
+  for (const id of view.supporterIds || []) {
+    const s = state.units.find((u) => u.id === id);
+    if (!s || !s.alive) continue;
+    const dx = target.x - s.x, dy = target.y - s.y;
+    let fx = BOARD_X + Math.max(s.x, target.x) * TILE;
+    let fy = BOARD_Y + Math.max(s.y, target.y) * TILE;
+    if (dx !== 0) { fy = BOARD_Y + s.y * TILE + TILE / 2; }
+    if (dy !== 0) { fx = BOARD_X + s.x * TILE + TILE / 2; }
+    if (dy > 0 && s.y < target.y) { /* shared edge is the target's top: fine as is */ }
+    if (dy < 0) { fx += 16; fy -= 2; } // supporter below: shared edge is the HP-strip edge
+    ctx.strokeStyle = '#ffd34d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy - 7); ctx.lineTo(fx, fy + 7);
+    ctx.stroke();
+    ctx.fillStyle = '#ffd34d';
+    ctx.beginPath();
+    ctx.moveTo(fx, fy - 7); ctx.lineTo(fx + 8, fy - 4); ctx.lineTo(fx, fy - 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 1;
+  }
+}
+
 // The danger zone is recomputed only when the board actually changes: its cache
 // key is every unit's side, position and living state, so a still board costs one
 // string build per frame instead of six fresh Dijkstra walks.
@@ -128,84 +195,279 @@ function drawOverlays(ctx, state) {
     // No unit selected: wash every tile the Horde can hit next phase in red, so
     // the opening board — and every moment between actions — already shows where
     // it is safe to stand. Selecting a unit swaps this for its own ranges.
-    ctx.fillStyle = 'rgba(255,64,40,0.20)';
-    for (const k of dangerTilesFor(state)) {
-      const [x, y] = k.split(',').map(Number);
-      ctx.fillRect(BOARD_X + x * TILE + 1, BOARD_Y + y * TILE + 1, TILE - 2, TILE - 2);
-    }
-    ctx.strokeStyle = 'rgba(255,64,40,0.5)';
-    ctx.lineWidth = 1;
-    for (const k of dangerTilesFor(state)) {
-      const [x, y] = k.split(',').map(Number);
-      ctx.strokeRect(BOARD_X + x * TILE + 1.5, BOARD_Y + y * TILE + 1.5, TILE - 3, TILE - 3);
-    }
+    drawDangerZone(ctx, state);
     return;
   }
   if (state.mode === 'move' && state.moveTiles) {
-    ctx.fillStyle = 'rgba(70,140,255,0.38)';
+    // Where the unit can end its move: a thin blue wash with an inner blue edge,
+    // light enough that the terrain underneath still reads. The unit's own tile
+    // is not painted as a destination — it is already standing there.
     for (const k of state.moveTiles.keys()) {
       const [x, y] = k.split(',').map(Number);
-      ctx.fillRect(BOARD_X + x * TILE + 2, BOARD_Y + y * TILE + 2, TILE - 4, TILE - 4);
-    }
-    // Attack reach from where the unit stands now: a red outline ring of tiles.
-    ctx.strokeStyle = 'rgba(255,90,70,0.75)';
-    ctx.lineWidth = 2;
-    for (const t of tilesInAttackRange(sel, sel.x, sel.y)) {
-      ctx.strokeRect(BOARD_X + t.x * TILE + 3, BOARD_Y + t.y * TILE + 3, TILE - 6, TILE - 6);
+      if (x === sel.x && y === sel.y) continue;
+      const [rx, ry, rw, rh] = tileRect(x, y, 1);
+      ctx.fillStyle = 'rgba(70,140,255,0.14)';
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = 'rgba(110,175,255,0.75)';
+      ctx.lineWidth = 2;
+      const [ix, iy, iw, ih] = tileRect(x, y, 5);
+      ctx.strokeRect(ix, iy, iw, ih);
     }
     ctx.lineWidth = 1;
+    // Attack reach from where the unit stands now: an outline only, never a
+    // fill, so the board stays readable through it.
+    drawReachOutline(ctx, sel, 'rgba(255,110,80,0.9)');
   }
   if (state.mode === 'act') {
+    // The move wash is gone; the reach is re-read from the new position, and
+    // the legal targets carry the marks instead of a solid fill.
+    drawReachOutline(ctx, sel, 'rgba(255,110,80,0.5)');
     for (const foe of targetsInRange(sel, state.units)) {
-      ctx.fillStyle = 'rgba(255,70,50,0.45)';
-      ctx.fillRect(BOARD_X + foe.x * TILE + 2, BOARD_Y + foe.y * TILE + 2, TILE - 4, TILE - 4);
+      drawTargetCorners(ctx, state, foe.x, foe.y, '#ff5a3c');
     }
     for (const ally of healTargetsInRange(sel, state.units)) {
-      ctx.fillStyle = 'rgba(70,230,120,0.4)';
-      ctx.fillRect(BOARD_X + ally.x * TILE + 2, BOARD_Y + ally.y * TILE + 2, TILE - 4, TILE - 4);
+      drawTargetCorners(ctx, state, ally.x, ally.y, '#5ad06a');
+      const cx = BOARD_X + ally.x * TILE + TILE / 2, cy = BOARD_Y + ally.y * TILE + TILE / 2;
+      ctx.strokeStyle = '#5ad06a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx - 7, cy); ctx.lineTo(cx + 7, cy);
+      ctx.moveTo(cx, cy - 7); ctx.lineTo(cx, cy + 7);
+      ctx.stroke();
+      ctx.lineWidth = 1;
     }
   }
+}
+
+// The Horde's danger zone, drawn as one shape: a faint red-orange wash over the
+// passable tiles only (rivers and ruins are never stood on, so they are never
+// promised as dangerous), a dashed line where the zone ends, and short teeth on
+// the boundary pointing inward, so the edge reads even where the wash is faint.
+function drawDangerZone(ctx, state) {
+  const danger = dangerTilesFor(state);
+  const passable = new Set([...danger].filter((k) => {
+    const [x, y] = k.split(',').map(Number);
+    return isPassable(x, y);
+  }));
+  ctx.fillStyle = 'rgba(255,80,50,0.09)';
+  for (const k of passable) {
+    const [x, y] = k.split(',').map(Number);
+    ctx.fillRect(BOARD_X + x * TILE + 1, BOARD_Y + y * TILE + 1, TILE - 2, TILE - 2);
+  }
+  ctx.strokeStyle = 'rgba(255,90,60,0.85)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  for (const k of passable) {
+    const [x, y] = k.split(',').map(Number);
+    const px = BOARD_X + x * TILE, py = BOARD_Y + y * TILE;
+    if (!passable.has(`${x},${y - 1}`)) { ctx.moveTo(px, py + 1); ctx.lineTo(px + TILE, py + 1); }
+    if (!passable.has(`${x},${y + 1}`)) { ctx.moveTo(px, py + TILE - 1); ctx.lineTo(px + TILE, py + TILE - 1); }
+    if (!passable.has(`${x - 1},${y}`)) { ctx.moveTo(px + 1, py); ctx.lineTo(px + 1, py + TILE); }
+    if (!passable.has(`${x + 1},${y}`)) { ctx.moveTo(px + TILE - 1, py); ctx.lineTo(px + TILE - 1, py + TILE); }
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Teeth: a short tick at the middle of each boundary edge, pointing inward.
+  ctx.beginPath();
+  for (const k of passable) {
+    const [x, y] = k.split(',').map(Number);
+    const px = BOARD_X + x * TILE, py = BOARD_Y + y * TILE, mid = TILE / 2;
+    if (!passable.has(`${x},${y - 1}`)) { ctx.moveTo(px + mid, py + 1); ctx.lineTo(px + mid, py + 7); }
+    if (!passable.has(`${x},${y + 1}`)) { ctx.moveTo(px + mid, py + TILE - 1); ctx.lineTo(px + mid, py + TILE - 7); }
+    if (!passable.has(`${x - 1},${y}`)) { ctx.moveTo(px + 1, py + mid); ctx.lineTo(px + 7, py + mid); }
+    if (!passable.has(`${x + 1},${y}`)) { ctx.moveTo(px + TILE - 1, py + mid); ctx.lineTo(px + TILE - 7, py + mid); }
+  }
+  ctx.stroke();
+  ctx.lineWidth = 1;
+}
+
+function drawReachOutline(ctx, unit, color) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  for (const t of tilesInAttackRange(unit, unit.x, unit.y)) {
+    const [rx, ry, rw, rh] = tileRect(t.x, t.y, 3);
+    ctx.strokeRect(rx, ry, rw, rh);
+  }
+  ctx.lineWidth = 1;
+}
+
+// Thick cut corners on a legal target. No solid fill: the unit inside stays
+// fully visible. When the cursor shares the tile, the mark steps further in so
+// the white cursor corners keep the outside.
+function drawTargetCorners(ctx, state, x, y, color) {
+  const inset = state.cursor.x === x && state.cursor.y === y ? 9 : 3;
+  const px = BOARD_X + x * TILE + inset, py = BOARD_Y + y * TILE + inset;
+  const size = TILE - inset * 2, L = 13;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 4;
+  for (const [ox, oy, dx, dy] of [[0, 0, 1, 1], [size, 0, -1, 1], [0, size, 1, -1], [size, size, -1, -1]]) {
+    ctx.beginPath();
+    ctx.moveTo(px + ox + dx * L, py + oy);
+    ctx.lineTo(px + ox, py + oy);
+    ctx.lineTo(px + ox, py + oy + dy * L);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 1;
+}
+
+// Unit silhouettes: one filled shape per role, drawn in tile-local coordinates
+// inside x 8..52, y 5..43, so the shape itself — not a letter on a round token —
+// identifies the unit, even shrunk to screenshot size. The round token and its
+// emblem are gone; the letter mark survives only as a small auxiliary in the
+// tile's top-right corner. Each builder leaves its path current for fill/stroke.
+const SILHOUETTES = {
+  // Avel — a two-pronged banner on a pole with a cape falling from it: the
+  // supporter whose acted position switches Banner Link on.
+  banner(ctx) {
+    ctx.beginPath();
+    ctx.moveTo(24, 10); ctx.lineTo(50, 14); ctx.lineTo(40, 20); ctx.lineTo(50, 25); ctx.lineTo(24, 27);
+    ctx.closePath();
+    ctx.moveTo(24, 27); ctx.lineTo(13, 43); ctx.lineTo(31, 43);
+    ctx.closePath();
+    ctx.moveTo(21, 8); ctx.lineTo(27, 8); ctx.lineTo(27, 43); ctx.lineTo(21, 43);
+    ctx.closePath();
+  },
+  // Bram — a wide shield: flat top, point at the bottom, a spike on top.
+  shield(ctx) {
+    ctx.beginPath();
+    ctx.moveTo(26, 10); ctx.lineTo(30, 3); ctx.lineTo(34, 10);
+    ctx.closePath();
+    ctx.moveTo(10, 10); ctx.lineTo(50, 10); ctx.lineTo(50, 25);
+    ctx.quadraticCurveTo(50, 36, 30, 44);
+    ctx.quadraticCurveTo(10, 36, 10, 25);
+    ctx.closePath();
+  },
+  // Sella — a thick crescent opening to the right, with a small hood point.
+  crescent(ctx) {
+    ctx.beginPath();
+    ctx.moveTo(36.5, 38.7);
+    ctx.arc(28, 24, 17, Math.PI / 3, (Math.PI * 5) / 3);
+    ctx.arc(38, 24, 13.4, (Math.PI * 264) / 180, (Math.PI * 96) / 180, true);
+    ctx.closePath();
+    ctx.moveTo(10, 8); ctx.lineTo(19, 13); ctx.lineTo(9, 17);
+    ctx.closePath();
+  },
+  // Miren — a flame with three tips, the centre one tallest.
+  flame(ctx) {
+    polygon(ctx, [[14, 42], [16, 22], [19, 13], [24, 23], [30, 6], [36, 23], [41, 13], [44, 22], [46, 42], [30, 37]]);
+  },
+  // Pip — a big cross: the healer reads as a healer before any text.
+  cross(ctx) {
+    polygon(ctx, [[24, 6], [36, 6], [36, 18], [52, 18], [52, 30], [36, 30], [36, 42], [24, 42], [24, 30], [8, 30], [8, 18], [24, 18]]);
+  },
+  // Ash Hound — a low, wide body: two ears, a snout, a notch in the back.
+  hound(ctx) {
+    polygon(ctx, [[10, 32], [12, 19], [15, 10], [20, 18], [27, 15], [35, 10], [39, 18], [46, 21], [53, 27], [53, 33], [45, 41], [13, 41]]);
+  },
+  // Ash Raider — two high horns and a deep V between them, tapering to the waist.
+  horns(ctx) {
+    polygon(ctx, [[8, 6], [17, 22], [30, 31], [43, 22], [52, 6], [48, 27], [37, 43], [23, 43], [12, 27]]);
+  },
+  // Ash Hexer — a tall kite, hollow inside, with a long point below.
+  kite(ctx) {
+    polygon(ctx, [[30, 5], [48, 18], [33, 28], [30, 44], [27, 28], [12, 18]]);
+  },
+  // Ash Brute — the widest shape: stepped shoulders, a short head, a flat hem.
+  brute(ctx) {
+    polygon(ctx, [[6, 20], [20, 20], [22, 11], [38, 11], [40, 20], [54, 20], [50, 43], [10, 43]]);
+  },
+};
+
+function polygon(ctx, pts) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (const [x, y] of pts.slice(1)) ctx.lineTo(x, y);
+  ctx.closePath();
+}
+
+function silhouetteFor(role) {
+  if (role.includes('Blade')) return SILHOUETTES.banner;
+  if (role.includes('Spear')) return SILHOUETTES.shield;
+  if (role.includes('Archer')) return SILHOUETTES.crescent;
+  if (role.includes('Mage')) return SILHOUETTES.flame;
+  if (role.includes('Healer')) return SILHOUETTES.cross;
+  if (role.includes('Hound')) return SILHOUETTES.hound;
+  if (role.includes('Raider')) return SILHOUETTES.horns;
+  if (role.includes('Hexer')) return SILHOUETTES.kite;
+  return SILHOUETTES.brute;
 }
 
 function drawUnits(ctx, state, now) {
   for (const u of state.units) {
     if (!u.alive) continue;
     const px = BOARD_X + u.x * TILE, py = BOARD_Y + u.y * TILE;
-    const cx = px + TILE / 2, cy = py + TILE / 2;
     const spent = u.side === 'player' && state.phase === 'player' && u.acted;
+    const shape = silhouetteFor(u.role);
     ctx.save();
-    if (spent) ctx.globalAlpha = 0.45;
-    // Token body with a role emblem drawn on it.
-    ctx.beginPath();
-    ctx.arc(cx, cy - 2, 21, 0, Math.PI * 2);
+    ctx.translate(px, py);
+    shape(ctx);
     ctx.fillStyle = u.color;
     ctx.fill();
+    // Faction edge, thick enough to survive shrinking: pale blue for the
+    // Banner, vermillion for the Horde.
     ctx.lineWidth = 3;
-    ctx.strokeStyle = u.side === 'player' ? '#bcd8ff' : '#ffc4b8';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = u.side === 'player' ? '#bcd8ff' : '#ff6a4d';
     ctx.stroke();
+    if (u.role.includes('Hexer')) {
+      // The Hexer's kite is hollow: a dark inner kite shows through the fill.
+      polygon(ctx, [[30, 13], [40, 20], [31, 26], [30, 36], [29, 26], [20, 20]]);
+      ctx.fillStyle = 'rgba(12,10,20,0.6)';
+      ctx.fill();
+    }
+    if (u.role.includes('Healer')) {
+      ctx.beginPath();
+      ctx.arc(30, 24, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#5a3200';
+      ctx.fill();
+    }
+    // Side mark: a small notch cut into the left edge for the Banner, a small
+    // protrusion on the right edge for the Horde.
+    ctx.beginPath();
+    if (u.side === 'player') {
+      ctx.moveTo(3, 19); ctx.lineTo(11, 24); ctx.lineTo(3, 29);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(10,14,24,0.55)';
+    } else {
+      ctx.moveTo(57, 19); ctx.lineTo(49, 24); ctx.lineTo(57, 29);
+      ctx.closePath();
+      ctx.fillStyle = u.color;
+    }
+    ctx.fill();
+    if (spent) {
+      // A spent unit keeps its silhouette but is dulled and stamped done, so
+      // the eye skips it; its HP bar below stays at full strength.
+      shape(ctx);
+      ctx.fillStyle = 'rgba(22,24,34,0.5)';
+      ctx.fill();
+      ctx.strokeStyle = '#e8e8e8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(43, 9); ctx.lineTo(47, 13); ctx.lineTo(54, 4);
+      ctx.stroke();
+    }
+    ctx.restore();
     ctx.lineWidth = 1;
-    drawEmblem(ctx, u, cx, cy - 2);
+    // Letter mark, auxiliary now: small, in the tile's top-right corner.
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.font = 'bold 9px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(u.mark, px + TILE - 3, py + 10);
+    ctx.textAlign = 'left';
+    // HP bar on a black strip at the tile's foot (local y 46..58): a thin gauge
+    // band at the top of the strip, and the numbers below it on the black,
+    // large enough to read at screenshot size.
+    const w = 46, frac = Math.max(0, u.hp / u.maxHp);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(px + 7, py + TILE - 14, w, 12);
+    ctx.fillStyle = frac > 0.5 ? '#6fe06f' : frac > 0.25 ? '#e8b34b' : '#e05a4b';
+    ctx.fillRect(px + 7, py + TILE - 14, w * frac, 4);
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 11px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(u.mark, cx, cy + 16);
-    // HP bar with the numbers on it, always visible on every unit: a taller bar
-    // at the tile's foot, the fill showing the fraction left and the exact
-    // "hp/max" figures printed inside it in bold white on a dark backing.
-    const w = 46, frac = Math.max(0, u.hp / u.maxHp);
-    ctx.fillStyle = 'rgba(0,0,0,0.68)';
-    ctx.fillRect(cx - w / 2, py + TILE - 14, w, 12);
-    ctx.fillStyle = frac > 0.5 ? '#6fe06f' : frac > 0.25 ? '#e8b34b' : '#e05a4b';
-    ctx.fillRect(cx - w / 2 + 1, py + TILE - 13, (w - 2) * frac, 10);
-    ctx.font = 'bold 9px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-    ctx.lineWidth = 3;
-    ctx.strokeText(`${u.hp}/${u.maxHp}`, cx, py + TILE - 4);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(`${u.hp}/${u.maxHp}`, cx, py + TILE - 4);
-    ctx.lineWidth = 1;
-    ctx.restore();
+    ctx.fillText(`${u.hp}/${u.maxHp}`, px + TILE / 2, py + TILE - 2.5);
+    ctx.textAlign = 'left';
     if (state.selected === u) {
       ctx.strokeStyle = '#ffd34d';
       ctx.lineWidth = 3;
@@ -213,45 +475,7 @@ function drawUnits(ctx, state, now) {
       ctx.strokeRect(px + 2 - pulse / 2, py + 2 - pulse / 2, TILE - 4 + pulse, TILE - 4 + pulse);
       ctx.lineWidth = 1;
     }
-    ctx.textAlign = 'left';
   }
-}
-
-function drawEmblem(ctx, u, cx, cy) {
-  ctx.strokeStyle = '#ffffff';
-  ctx.fillStyle = '#ffffff';
-  ctx.lineWidth = 2.4;
-  const role = u.role;
-  if (role.includes('Blade')) { // sword
-    ctx.beginPath(); ctx.moveTo(cx - 7, cy + 8); ctx.lineTo(cx + 8, cy - 9); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(cx - 2, cy + 3); ctx.lineTo(cx + 4, cy + 9); ctx.stroke();
-  } else if (role.includes('Spear')) { // spear and point
-    ctx.beginPath(); ctx.moveTo(cx - 8, cy + 10); ctx.lineTo(cx + 7, cy - 8); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(cx + 7, cy - 12); ctx.lineTo(cx + 11, cy - 4); ctx.lineTo(cx + 3, cy - 5); ctx.closePath(); ctx.fill();
-  } else if (role.includes('Archer')) { // bow
-    ctx.beginPath(); ctx.arc(cx, cy, 10, -1.1, 1.1); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(cx + 6, cy - 9); ctx.lineTo(cx + 6, cy + 9); ctx.stroke();
-  } else if (role.includes('Mage') || role.includes('Hexer')) { // star
-    ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-      const r = i % 2 === 0 ? 10 : 4, a = (Math.PI / 4) * i - Math.PI / 2;
-      const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
-    ctx.closePath(); ctx.fill();
-  } else if (role.includes('Healer')) { // cross
-    ctx.fillRect(cx - 3, cy - 10, 6, 20);
-    ctx.fillRect(cx - 10, cy - 3, 20, 6);
-  } else if (role.includes('Hound')) { // ears and snout
-    ctx.beginPath(); ctx.moveTo(cx - 9, cy - 4); ctx.lineTo(cx - 6, cy - 13); ctx.lineTo(cx - 2, cy - 6); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(cx + 9, cy - 4); ctx.lineTo(cx + 6, cy - 13); ctx.lineTo(cx + 2, cy - 6); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.arc(cx, cy + 3, 6, 0, Math.PI * 2); ctx.fill();
-  } else { // raider / brute: horns
-    ctx.beginPath(); ctx.moveTo(cx - 11, cy - 6); ctx.quadraticCurveTo(cx - 13, cy + 2, cx - 7, cy + 4); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(cx + 11, cy - 6); ctx.quadraticCurveTo(cx + 13, cy + 2, cx + 7, cy + 4); ctx.stroke();
-    ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.lineWidth = 1;
 }
 
 function drawFloaters(ctx, state, now) {
