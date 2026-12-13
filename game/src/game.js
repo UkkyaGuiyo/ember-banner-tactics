@@ -26,6 +26,7 @@ export function createGameState(rng = Math.random) {
     floaters: [],
     banner: null,
     busy: false,
+    helpOpen: false,
   };
   resetGame(state);
   return state;
@@ -42,6 +43,8 @@ export function resetGame(state) {
   state.cursor = { x: 1, y: 4 };
   state.log = ['The Dawnwatch holds the river road.', 'Defeat the Ashen Horde!'];
   state.floaters = [];
+  state.busy = false;
+  state.helpOpen = false;
   showBanner(state, 'TURN 1 — DAWNWATCH PHASE');
 }
 

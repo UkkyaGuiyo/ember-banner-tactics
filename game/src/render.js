@@ -3,8 +3,9 @@
 // banner and the win/lose screens. Drawing only: state in, pixels out.
 
 import { COLS, ROWS, terrainAt, terrainCharAt, isPassable } from './terrain.js';
-import { TILE, BOARD_X, BOARD_Y, HUD_X, WAIT_BUTTON, END_BUTTON, RESTART_BUTTON } from './layout.js';
-import { tilesInAttackRange, targetsInRange, healTargetsInRange, enemyDangerTiles } from './pathfinding.js';
+import { TILE, BOARD_X, BOARD_Y, HUD_X, WAIT_BUTTON, END_BUTTON, RESTART_BUTTON, HELP_BUTTON } from './layout.js';
+import { tilesInAttackRange, targetsInRange, healTargetsInRange, enemyDangerTiles, manhattan } from './pathfinding.js';
+import { unitAt } from './units.js';
 import { currentForecast } from './game.js';
 
 function tileRect(x, y, inset) {
@@ -26,7 +27,8 @@ export function drawGame(ctx, state, now) {
   drawFloaters(ctx, state, now);
   drawCursor(ctx, state);
   drawHud(ctx, state);
-  if (state.banner && now < state.banner.until && state.phase !== 'won' && state.phase !== 'lost') drawBanner(ctx, state);
+  drawFooter(ctx, state);
+  if (state.helpOpen) drawHelp(ctx, state);
   if (state.phase === 'won' || state.phase === 'lost') drawEndScreen(ctx, state);
 }
 
@@ -41,7 +43,16 @@ function drawHeader(ctx, state) {
   ctx.font = 'bold 18px system-ui, sans-serif';
   ctx.textAlign = 'center';
   const phaseText = state.phase === 'player' ? 'DAWNWATCH PHASE' : state.phase === 'enemy' ? 'ASHEN HORDE PHASE' : state.phase.toUpperCase();
-  ctx.fillText(`TURN ${state.turn} — ${phaseText}`, 512, 34);
+  // Phase notices live in the header band, never across the board: while a
+  // banner is fresh it takes the centre of the header, then the standing
+  // turn/phase line returns.
+  if (state.banner && performance.now() < state.banner.until && state.phase !== 'won' && state.phase !== 'lost') {
+    ctx.fillStyle = state.phase === 'enemy' ? '#ff9a86' : '#ffd34d';
+    ctx.fillText(state.banner.text, 512, 34);
+    ctx.fillStyle = INK;
+  } else {
+    ctx.fillText(`TURN ${state.turn} — ${phaseText}`, 512, 34);
+  }
   ctx.textAlign = 'right';
   ctx.fillStyle = DIM;
   ctx.font = '14px system-ui, sans-serif';
@@ -153,7 +164,8 @@ function drawBannerFlags(ctx, state) {
   if (state.phase !== 'player' || !state.selected) return;
   const view = currentForecast(state);
   if (!view || view.kind !== 'attack' || !(view.linkBonus > 0)) return;
-  const target = view.target;
+  const target = unitAt(state.units, state.cursor.x, state.cursor.y);
+  if (!target) return;
   for (const id of view.supporterIds || []) {
     const s = state.units.find((u) => u.id === id);
     if (!s || !s.alive) continue;
@@ -530,78 +542,171 @@ function drawHud(ctx, state) {
 }
 
 function drawSelectedPanel(ctx, state, x) {
-  panel(ctx, x, 64, 248, 128, 'SELECTED UNIT');
+  panel(ctx, x, 64, 248, 116, 'SELECTED UNIT');
   const u = state.selected;
   ctx.fillStyle = INK;
   if (!u) {
     const hovered = state.units.find((v) => v.alive && v.x === state.cursor.x && v.y === state.cursor.y);
     if (hovered) { drawUnitStats(ctx, hovered, x); return; }
-    ctx.font = '14px system-ui, sans-serif';
+    // Nothing selected and the cursor is on empty ground: the objective, how to
+    // start, and the terrain under the cursor.
+    ctx.font = '13.5px system-ui, sans-serif';
+    ctx.fillStyle = INK;
+    ctx.fillText('Defeat all six foes. Keep at', x + 10, 96);
+    ctx.fillText('least one ally alive.', x + 10, 114);
     ctx.fillStyle = DIM;
-    ctx.fillText('Click a blue unit to select it.', x + 10, 96);
-    ctx.fillText('Blue tiles: where it can move.', x + 10, 118);
-    ctx.fillText('Red outline: its attack range.', x + 10, 140);
-    ctx.fillText('Keys: arrows + Enter, Esc, E.', x + 10, 162);
-    ctx.fillStyle = '#ff9a86';
-    ctx.fillText('Red wash: enemy danger zone.', x + 10, 184);
+    ctx.fillText('Select a ready ally. Red dashes', x + 10, 136);
+    ctx.fillText('show current threats.', x + 10, 154);
+    const t = terrainAt(state.cursor.x, state.cursor.y);
+    ctx.fillStyle = '#c9d2e4';
+    ctx.fillText(`${t.name} · ${terrainNote(t)}`, x + 10, 174);
     return;
   }
   drawUnitStats(ctx, u, x);
 }
 
+// One short line on what the terrain under a unit (or the cursor) does.
+function terrainNote(t) {
+  if (t.name === 'Forest') return 'blocks 2 · hit −5';
+  if (t.name === 'Hill') return '+1 ATK from here';
+  if (t.name === 'River' || t.name === 'Ruins') return 'cannot enter';
+  if (t.name === 'Road') return '1 move';
+  return 'open ground';
+}
+
 function drawUnitStats(ctx, u, x) {
   ctx.fillStyle = u.color;
-  ctx.beginPath(); ctx.arc(x + 22, 92, 11, 0, Math.PI * 2); ctx.fill();
+  ctx.fillRect(x + 10, 82, 14, 14);
   ctx.fillStyle = INK;
-  ctx.font = 'bold 16px system-ui, sans-serif';
-  ctx.fillText(`${u.name} — ${u.role}`, x + 40, 98);
-  ctx.font = '14px system-ui, sans-serif';
-  ctx.fillText(`HP ${u.hp} / ${u.maxHp}`, x + 10, 124);
-  ctx.fillText(`Move ${u.move}   ATK ${u.attack}   DEF ${u.defense}`, x + 10, 146);
-  const range = u.rangeMin === u.rangeMax ? `${u.rangeMax}` : `${u.rangeMin}-${u.rangeMax}`;
-  ctx.fillText(`Range ${range}   Hit ${u.hit}%${u.magic ? '   Magic' : ''}${u.healPower ? `   Heal ${u.healPower}` : ''}`, x + 10, 168);
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText(`${u.name} · ${u.role}`, x + 32, 95);
+  ctx.font = '13.5px system-ui, sans-serif';
+  ctx.fillText(`HP ${u.hp}/${u.maxHp} · Move ${u.move}`, x + 10, 113);
+  ctx.fillText(`ATK ${u.attack} · DEF ${u.defense}`, x + 10, 130);
+  const range = u.rangeMin === u.rangeMax ? `${u.rangeMax}` : `${u.rangeMin}–${u.rangeMax}`;
+  ctx.fillText(`Range ${range} · Hit ${u.hit}%${u.magic ? ' · Magic' : ''}${u.healPower ? ` · Heal ${u.healPower}` : ''}`, x + 10, 147);
+  // The one context line this unit needs: what its role in the link is, or how
+  // the healing works. Wording is the help panel's, kept short enough to fit.
+  ctx.font = '11.5px system-ui, sans-serif';
+  ctx.fillStyle = '#ffd34d';
+  const hint = u.link === 'supporter'
+    ? 'Act beside a foe to set up Banner Link.'
+    : u.link === 'receiver'
+      ? 'After Avel or Bram acts, hit foes next to them for +2.'
+      : u.healPower
+        ? 'Pip heals another ally up to 10 HP at range 1–2.'
+        : '';
+  if (hint) wrapText(ctx, hint, x + 10, 163, 228, 12);
 }
 
 function drawForecastPanel(ctx, state, x) {
-  panel(ctx, x, 200, 248, 104, 'COMBAT FORECAST');
+  panel(ctx, x, 188, 248, 122, 'COMBAT FORECAST');
   const fc = currentForecast(state);
-  ctx.font = '14px system-ui, sans-serif';
   if (!fc) {
+    // No legal target under the cursor: say why, or what the next legal step
+    // is — never leave a stale damage number on screen.
+    ctx.font = '14px system-ui, sans-serif';
     ctx.fillStyle = DIM;
-    ctx.fillText('Hover or move the cursor onto', x + 10, 232);
-    ctx.fillText('a foe to preview the strike:', x + 10, 254);
-    ctx.fillText('damage, hit chance, terrain.', x + 10, 276);
+    const hint = forecastHint(state);
+    if (hint) {
+      ctx.fillStyle = '#ffd34d';
+      ctx.fillText(hint, x + 10, 232);
+      ctx.fillStyle = DIM;
+      ctx.fillText('Move the cursor onto a marked', x + 10, 258);
+      ctx.fillText('target to preview the strike.', x + 10, 278);
+    } else {
+      ctx.fillText('Hover or move the cursor onto', x + 10, 232);
+      ctx.fillText('a foe to preview the strike:', x + 10, 254);
+      ctx.fillText('damage, hit chance, terrain.', x + 10, 276);
+    }
     return;
   }
   ctx.fillStyle = INK;
   if (fc.kind === 'heal') {
-    ctx.fillText(`${fc.healerName} mends ${fc.allyName}`, x + 10, 234);
+    const ally = unitAt(state.units, state.cursor.x, state.cursor.y);
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.fillText(`${fc.healerName} → ${fc.allyName}`, x + 10, 226);
     ctx.fillStyle = '#7de08a';
-    ctx.font = 'bold 18px system-ui, sans-serif';
-    ctx.fillText(`Restores ${fc.amount} HP`, x + 10, 264);
+    ctx.font = 'bold 19px system-ui, sans-serif';
+    ctx.fillText(`+${fc.amount} HP · ${ally.hp} → ${ally.hp + fc.amount}`, x + 10, 254);
     return;
   }
-  ctx.fillText(`${fc.attackerName} -> ${fc.defenderName}`, x + 10, 234);
+  // The forecast in its fixed shape: who strikes whom, the totals large, then
+  // the breakdown — the base already includes terrain and hill, and the Banner
+  // Link addition stands apart from it, named after the supporter who set it up.
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText(`${fc.attackerName} → ${fc.defenderName}`, x + 10, 226);
   ctx.fillStyle = fc.lethal ? '#ff8a75' : '#ffd34d';
-  ctx.font = 'bold 18px system-ui, sans-serif';
-  ctx.fillText(`DMG ${fc.damage}   HIT ${fc.hit}%${fc.lethal ? '   LETHAL' : ''}`, x + 10, 264);
-  ctx.fillStyle = DIM;
-  ctx.font = '13px system-ui, sans-serif';
-  ctx.fillText(`${fc.terrainName} shields ${fc.terrainShield}${fc.hillBonus ? `, hill +${fc.hillBonus} ATK` : ''}`, x + 10, 288);
+  ctx.font = 'bold 19px system-ui, sans-serif';
+  ctx.fillText(`${fc.damage} DMG   ${fc.hitChance}% HIT`, x + 10, 254);
+  ctx.font = '14px system-ui, sans-serif';
+  ctx.fillStyle = '#c9d2e4';
+  let breakdown = '';
+  if (fc.linkBonus > 0) breakdown = `${fc.baseDamage} + ${fc.linkBonus} Banner · ${fc.supporterNames.join(' & ')}`;
+  else if (fc.hitModifier < 0) breakdown = `Physical hit ${state.selected.hit}% → ${fc.hitChance}% in forest`;
+  else if (state.selected.magic) breakdown = 'Magic · terrain protection ignored';
+  else if (fc.hillBonus > 0) breakdown = `Hill +${fc.hillBonus} ATK included`;
+  if (breakdown) ctx.fillText(breakdown, x + 10, 278);
+  const shield = fc.terrainShield > 0 ? ` −${fc.terrainShield}` : '';
+  const target = unitAt(state.units, state.cursor.x, state.cursor.y);
+  ctx.fillText(`${fc.terrainName}${shield} · HP ${target.hp} → ${fc.hpAfterHit}`, x + 10, 298);
+  if (fc.lethal) {
+    ctx.fillStyle = '#ff8a75';
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.fillText('LETHAL ON HIT', x + 150, 226);
+  }
+}
+
+// Why the cursor's tile is not a legal target right now, in the design's short
+// forms. Range only — damage and hit are never recomputed here.
+function forecastHint(state) {
+  const sel = state.selected;
+  if (!sel || state.phase !== 'player') return '';
+  const target = unitAt(state.units, state.cursor.x, state.cursor.y);
+  if (!target || target === sel) return '';
+  const dist = manhattan(sel.x, sel.y, target.x, target.y);
+  if (target.side === 'enemy') {
+    if (dist < sel.rangeMin) return `Too close · Range ${sel.rangeMin}–${sel.rangeMax}`;
+    if (dist > sel.rangeMax) return 'Out of range';
+  }
+  if (target.side === 'player' && sel.healPower) {
+    if (target.hp >= target.maxHp) return 'Already at full HP';
+    if (dist < 1 || dist > 2) return 'Out of range';
+  }
+  return '';
 }
 
 function drawTurnOrder(ctx, state, x) {
-  panel(ctx, x, 312, 248, 148, 'TURN ORDER');
-  ctx.font = '13px system-ui, sans-serif';
-  let y = 342;
-  const order = [...state.units.filter((u) => u.side === 'player'), ...state.units.filter((u) => u.side === 'enemy')];
-  for (const u of order) {
-    ctx.fillStyle = !u.alive ? '#8a5a5a' : u.acted && state.phase === 'player' && u.side === 'player' ? DIM : INK;
-    const stateText = !u.alive ? 'fallen' : u.side === 'player' ? (u.acted ? 'acted' : 'ready') : (state.phase === 'enemy' && !u.acted ? 'to act' : 'waiting');
-    ctx.fillText(`${u.side === 'player' ? '◆' : '◇'} ${u.name} (${u.role}) — ${stateText}`, x + 10, y);
-    y += 15;
-    if (y > 452) break;
-  }
+  panel(ctx, x, 318, 248, 142, 'TURN ORDER');
+  // All eleven units, two columns: the Dawnwatch on the left in free order,
+  // the Horde on the right in the order it will act. Short state words and a
+  // highlight on the current row — nobody is ever missing from the list.
+  ctx.font = 'bold 11px system-ui, sans-serif';
+  ctx.fillStyle = DIM;
+  ctx.fillText('You · any order', x + 10, 356);
+  ctx.fillText('Horde · in order', x + 128, 356);
+  ctx.font = '12.5px system-ui, sans-serif';
+  const players = state.units.filter((u) => u.side === 'player');
+  const enemies = state.units.filter((u) => u.side === 'enemy');
+  const nextEnemy = enemies.find((u) => u.alive && !u.acted);
+  const drawRow = (u, colX, y, stateWord, current) => {
+    if (current) {
+      ctx.fillStyle = 'rgba(255,211,77,0.16)';
+      ctx.fillRect(colX - 4, y - 12, 118, 16);
+    }
+    ctx.fillStyle = !u.alive ? '#8a5a5a' : stateWord === 'done' ? DIM : INK;
+    ctx.fillText(`${u.name} · ${stateWord}`, colX, y);
+  };
+  players.forEach((u, i) => {
+    const word = !u.alive ? 'out' : u.acted ? 'done' : 'ready';
+    drawRow(u, x + 10, 378 + i * 16, word, state.selected === u);
+  });
+  enemies.forEach((u, i) => {
+    const word = !u.alive ? 'out'
+      : state.phase === 'enemy' ? (u.acted ? 'done' : u === nextEnemy ? 'next' : 'wait')
+        : 'wait';
+    drawRow(u, x + 128, 378 + i * 16, word, state.phase === 'enemy' && u === nextEnemy);
+  });
 }
 
 function drawButton(ctx, r, enabled, primary) {
@@ -617,7 +722,9 @@ function drawButton(ctx, r, enabled, primary) {
 }
 
 function drawButtons(ctx, state) {
-  drawButton(ctx, WAIT_BUTTON, !!(state.selected && state.phase === 'player' && state.mode === 'act'), false);
+  // The Wait button's enabling matches the Q key exactly: a selected unit in
+  // the player phase, before or after its move.
+  drawButton(ctx, WAIT_BUTTON, !!(state.selected && state.phase === 'player' && !state.busy), false);
   drawButton(ctx, END_BUTTON, state.phase === 'player' && !state.busy, true);
 }
 
@@ -625,12 +732,34 @@ function drawLog(ctx, state, x) {
   panel(ctx, x, 518, 248, 106, 'BATTLE LOG');
   ctx.font = '12.5px system-ui, sans-serif';
   ctx.fillStyle = '#c9d2e4';
-  let y = 552;
-  for (const line of state.log.slice(-4)) {
-    const lines = wrapText(ctx, line, x + 10, y, 230, 15);
-    y += lines * 15;
-    if (y > 616) break;
+  // The newest result is always on screen: choose entries from the newest
+  // backwards until the panel is full, then draw that selection in time order.
+  const capacity = 5;
+  const chosen = [];
+  let usedLines = 0;
+  for (let i = state.log.length - 1; i >= 0; i--) {
+    const n = wrapLines(ctx, state.log[i], 228).length;
+    if (usedLines + n > capacity && chosen.length > 0) break;
+    chosen.unshift(state.log[i]);
+    usedLines += n;
   }
+  let y = 552;
+  for (const line of chosen) {
+    y += wrapText(ctx, line, x + 10, y, 228, 15) * 15;
+  }
+}
+
+// How many display lines a string takes at the current font and width.
+function wrapLines(ctx, text, maxWidth) {
+  const words = text.split(' ');
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const test = line ? `${line} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && line) { lines.push(line); line = word; } else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
 function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
@@ -649,14 +778,85 @@ function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
   return count + 1;
 }
 
-function drawBanner(ctx, state) {
-  ctx.fillStyle = 'rgba(10,12,20,0.72)';
-  ctx.fillRect(BOARD_X, 280, COLS * TILE, 84);
-  ctx.fillStyle = state.phase === 'enemy' ? '#ff9a86' : '#ffd34d';
-  ctx.font = 'bold 30px Georgia, serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(state.banner.text, BOARD_X + (COLS * TILE) / 2, 332);
-  ctx.textAlign = 'left';
+// The footer strip under the board (y 604-640, board width only): one line of
+// context for the state the player is in, and the Help button at its right end.
+function drawFooter(ctx, state) {
+  ctx.fillStyle = '#1b1f2e';
+  ctx.fillRect(16, 604, 720, 36);
+  ctx.font = '13.5px system-ui, sans-serif';
+  ctx.fillStyle = DIM;
+  let text;
+  if (state.phase === 'enemy') text = 'The Horde acts. Watch the battle log.';
+  else if (state.phase === 'won' || state.phase === 'lost') text = 'Press R or Play Again to restart.';
+  else if (!state.selected) text = 'Defeat all 6 foes · Blue move · Red reach';
+  else if (state.mode === 'move') text = 'Move on blue. Hover to preview. Click a target to act.';
+  else text = 'Click a marked target — or press Q to wait.';
+  // Terrain under the cursor appends its own note when it does something.
+  if (state.phase === 'player') {
+    const t = terrainAt(state.cursor.x, state.cursor.y);
+    if (t.name === 'Forest') text += '   ·   Forest: physical hit −5 here';
+    else if (t.name === 'Hill') text += '   ·   Hill: +1 ATK from here';
+  }
+  ctx.fillText(text, 16, 627);
+  drawButton(ctx, HELP_BUTTON, state.phase === 'player' || state.helpOpen, false);
+}
+
+// The help panel: the full rules, in the player's own words — controls, terrain
+// (forest hit rule included), Banner Link, winning and restarting. Drawn over
+// the board; input.js stops board input while it is open.
+function drawHelp(ctx, state) {
+  ctx.fillStyle = 'rgba(8,10,16,0.72)';
+  ctx.fillRect(0, 0, 1024, 640);
+  const x = 132, y = 84, w = 760, h = 472;
+  ctx.fillStyle = '#222739';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#59638a';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  ctx.lineWidth = 1;
+  ctx.fillStyle = '#ffd34d';
+  ctx.font = 'bold 22px Georgia, serif';
+  ctx.fillText('HOW TO PLAY', x + 28, y + 40);
+  ctx.font = '14.5px system-ui, sans-serif';
+  ctx.fillStyle = INK;
+  const sections = [
+    ['Goal', [
+      'Defeat all six foes. Keep at least one ally alive.',
+      'Defeat all foes to win. Lose every ally and you lose. Press R after battle to play again.',
+    ]],
+    ['Turns & controls', [
+      'Choose allies in any order. Move once, then attack, heal or wait. The Horde acts next.',
+      'Arrows or WASD · Enter or Space · Esc undo · Tab next · Q wait · E end turn',
+      'Click a Dawnwatch unit to select it. Move on blue. Hover to preview. Click a target to act.',
+    ]],
+    ['Terrain', [
+      'Plain / Road · 1 move. Forest / Hill · 2 move, block 2 physical damage.',
+      'Forest · −5 percentage points to physical hit chance. Hill · +1 ATK.',
+      'Physical hit 90% → 85% in forest. Units, rivers and ruins block movement.',
+      'Attacks use distance alone. Magic ignores terrain protection. Armor still counts.',
+    ]],
+    ['Banner Link', [
+      'After Avel or Bram acts beside a foe, Sella and Miren deal 2 extra damage',
+      'to that foe this turn. Act beside a foe to set up Banner Link.',
+    ]],
+    ['Healing', [
+      'Pip heals another ally up to 10 HP at range 1–2.',
+    ]],
+  ];
+  let ly = y + 74;
+  for (const [title, lines] of sections) {
+    ctx.fillStyle = '#e8b34b';
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.fillText(title.toUpperCase(), x + 28, ly);
+    ly += 18;
+    ctx.fillStyle = INK;
+    ctx.font = '14.5px system-ui, sans-serif';
+    for (const line of lines) { ctx.fillText(line, x + 28, ly); ly += 19; }
+    ly += 8;
+  }
+  ctx.fillStyle = DIM;
+  ctx.font = '13px system-ui, sans-serif';
+  ctx.fillText('Press H or Esc — or the Help button — to close.', x + 28, y + h - 18);
 }
 
 function drawEndScreen(ctx, state) {
