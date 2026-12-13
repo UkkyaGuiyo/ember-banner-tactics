@@ -6,8 +6,13 @@
 // The game itself: five Dawnwatch units (blade, spear, archer, mage, healer) hold a river road
 // against the six-strong Ashen Horde on a 12x9 terrain grid — move and attack ranges, a combat
 // forecast, an enemy danger zone, player/enemy phases with a turn order, and win, lose and
-// restart screens. Put the 3 or 4 PNG or JPEG screenshots in screenshots/ (the first by name
-// is the cover) and run it.
+// restart screens. Its one combination is Banner Link: when Avel or Bram finishes an action
+// standing beside a foe, Sella and Miren strike that foe for +2 damage for the rest of the
+// turn, and the forecast shows the addition apart from the base, with the supporter's name.
+// Terrain feeds the same forecast: forest and hill block 2 physical damage, a physical strike
+// into forest loses 5 points of hit chance, a hill adds +1 attack, and magic ignores the
+// terrain shield and the forest penalty while armor still counts. Put the 3 or 4 PNG or JPEG
+// screenshots in screenshots/ (the first by name is the cover) and run it.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
