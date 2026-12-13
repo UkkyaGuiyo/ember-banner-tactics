@@ -4,7 +4,7 @@
 
 import { COLS, ROWS, terrainAt, terrainCharAt } from './terrain.js';
 import { TILE, BOARD_X, BOARD_Y, HUD_X, WAIT_BUTTON, END_BUTTON, RESTART_BUTTON } from './layout.js';
-import { tilesInAttackRange, targetsInRange, healTargetsInRange } from './pathfinding.js';
+import { tilesInAttackRange, targetsInRange, healTargetsInRange, enemyDangerTiles } from './pathfinding.js';
 import { currentForecast } from './game.js';
 
 const INK = '#f2ead8';
@@ -111,9 +111,36 @@ function drawTerrainDetail(ctx, ch, px, py) {
   ctx.restore();
 }
 
+// The danger zone is recomputed only when the board actually changes: its cache
+// key is every unit's side, position and living state, so a still board costs one
+// string build per frame instead of six fresh Dijkstra walks.
+let dangerCache = { sig: '', tiles: null };
+function dangerTilesFor(state) {
+  const sig = state.units.map((u) => `${u.side}:${u.x},${u.y}:${u.alive ? 1 : 0}`).join('|');
+  if (dangerCache.sig !== sig) dangerCache = { sig, tiles: enemyDangerTiles(state.units) };
+  return dangerCache.tiles;
+}
+
 function drawOverlays(ctx, state) {
   const sel = state.selected;
-  if (!sel || state.phase !== 'player') return;
+  if (state.phase !== 'player') return;
+  if (!sel) {
+    // No unit selected: wash every tile the Horde can hit next phase in red, so
+    // the opening board — and every moment between actions — already shows where
+    // it is safe to stand. Selecting a unit swaps this for its own ranges.
+    ctx.fillStyle = 'rgba(255,64,40,0.20)';
+    for (const k of dangerTilesFor(state)) {
+      const [x, y] = k.split(',').map(Number);
+      ctx.fillRect(BOARD_X + x * TILE + 1, BOARD_Y + y * TILE + 1, TILE - 2, TILE - 2);
+    }
+    ctx.strokeStyle = 'rgba(255,64,40,0.5)';
+    ctx.lineWidth = 1;
+    for (const k of dangerTilesFor(state)) {
+      const [x, y] = k.split(',').map(Number);
+      ctx.strokeRect(BOARD_X + x * TILE + 1.5, BOARD_Y + y * TILE + 1.5, TILE - 3, TILE - 3);
+    }
+    return;
+  }
   if (state.mode === 'move' && state.moveTiles) {
     ctx.fillStyle = 'rgba(70,140,255,0.38)';
     for (const k of state.moveTiles.keys()) {
@@ -162,12 +189,22 @@ function drawUnits(ctx, state, now) {
     ctx.font = 'bold 11px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(u.mark, cx, cy + 16);
-    // HP bar
-    const w = 44, frac = Math.max(0, u.hp / u.maxHp);
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillRect(cx - w / 2, py + TILE - 11, w, 6);
+    // HP bar with the numbers on it, always visible on every unit: a taller bar
+    // at the tile's foot, the fill showing the fraction left and the exact
+    // "hp/max" figures printed inside it in bold white on a dark backing.
+    const w = 46, frac = Math.max(0, u.hp / u.maxHp);
+    ctx.fillStyle = 'rgba(0,0,0,0.68)';
+    ctx.fillRect(cx - w / 2, py + TILE - 14, w, 12);
     ctx.fillStyle = frac > 0.5 ? '#6fe06f' : frac > 0.25 ? '#e8b34b' : '#e05a4b';
-    ctx.fillRect(cx - w / 2 + 1, py + TILE - 10, (w - 2) * frac, 4);
+    ctx.fillRect(cx - w / 2 + 1, py + TILE - 13, (w - 2) * frac, 10);
+    ctx.font = 'bold 9px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.lineWidth = 3;
+    ctx.strokeText(`${u.hp}/${u.maxHp}`, cx, py + TILE - 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(`${u.hp}/${u.maxHp}`, cx, py + TILE - 4);
+    ctx.lineWidth = 1;
     ctx.restore();
     if (state.selected === u) {
       ctx.strokeStyle = '#ffd34d';
@@ -281,6 +318,8 @@ function drawSelectedPanel(ctx, state, x) {
     ctx.fillText('Blue tiles: where it can move.', x + 10, 118);
     ctx.fillText('Red outline: its attack range.', x + 10, 140);
     ctx.fillText('Keys: arrows + Enter, Esc, E.', x + 10, 162);
+    ctx.fillStyle = '#ff9a86';
+    ctx.fillText('Red wash: enemy danger zone.', x + 10, 184);
     return;
   }
   drawUnitStats(ctx, u, x);

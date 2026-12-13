@@ -79,6 +79,25 @@ export function targetsInRange(unit, units, fromX = unit.x, fromY = unit.y) {
   });
 }
 
+/**
+ * Every tile any living enemy could attack on its next phase: for each enemy, the
+ * union of its attack-range tiles over every tile it can reach (its start tile
+ * included, since reachableTiles seeds it). This mirrors how enemy-ai.js plans —
+ * same reachable set, same range test — so the danger zone the player reads is
+ * the danger the Horde can actually deal. Returns a Set of "x,y" keys.
+ */
+export function enemyDangerTiles(units) {
+  const danger = new Set();
+  for (const enemy of units) {
+    if (!enemy.alive || enemy.side !== 'enemy') continue;
+    for (const k of reachableTiles(enemy, units).keys()) {
+      const [tx, ty] = k.split(',').map(Number);
+      for (const t of tilesInAttackRange(enemy, tx, ty)) danger.add(key(t.x, t.y));
+    }
+  }
+  return danger;
+}
+
 export function healTargetsInRange(unit, units, fromX = unit.x, fromY = unit.y) {
   if (!unit.healPower) return [];
   return units.filter((other) => {
