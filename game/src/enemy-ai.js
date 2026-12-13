@@ -1,12 +1,17 @@
 // enemy-ai.js — the Ashen Horde's simple, readable tactics.
 // Each enemy, in order: if it can strike from a reachable tile it picks the strike
 // that scores best (damage dealt, a kill counts double, and it prefers the weakest
-// target it can hurt); otherwise it advances on the nearest Dawnwatch unit, moving
-// as far along its reachable tiles as brings it closest, and strikes if it arrives
-// in range. It never heals and never retreats, which makes it predictable — the
-// player's terrain and focus fire are what beat it.
+// target it can hurt); otherwise it advances. The plain advance steps to the
+// reachable tile nearest a foe — kept only when that step strictly shortens the
+// priced route to an attack tile (attackApproach in pathfinding.js). When it does
+// not — the old failure: a Brute facing a foe straight across the ruins measured
+// every detour tile as "no closer" in straight-line distance and stood still —
+// the enemy follows the priced route itself as far as this turn's movement
+// reaches, so a legal path is never mistaken for no path. It never heals and
+// never retreats, which makes it predictable — the player's terrain and focus
+// fire are what beat it.
 
-import { reachableTiles, manhattan } from './pathfinding.js';
+import { reachableTiles, manhattan, attackApproach, pathTo } from './pathfinding.js';
 import { forecastCombat } from './combat.js';
 import { livingUnits } from './units.js';
 
@@ -41,5 +46,23 @@ export function planEnemyAction(enemy, units) {
     const d = Math.min(...foes.map((f) => manhattan(tx, ty, f.x, f.y)));
     if (d < bestDist) { bestDist = d; bestTile = { x: tx, y: ty }; }
   }
-  return { type: 'advance', moveTo: bestTile };
+  const approach = attackApproach(enemy, units);
+  if (!approach) {
+    // No tile on the board attacks any foe (boxed in by other units): wait here
+    // and let the next enemy act; the board is re-priced on its own turn.
+    return { type: 'advance', moveTo: { x: enemy.x, y: enemy.y } };
+  }
+  const afterStep = attackApproach(enemy, units, bestTile.x, bestTile.y);
+  if (afterStep && afterStep.cost < approach.cost) {
+    return { type: 'advance', moveTo: bestTile };
+  }
+  // Follow the priced route toward the cheapest attack tile, as far as this
+  // turn's movement budget carries along it.
+  const path = pathTo(approach.tiles, approach.tile.x, approach.tile.y);
+  let moveTo = { x: enemy.x, y: enemy.y };
+  for (const step of path) {
+    const info = approach.tiles.get(`${step.x},${step.y}`);
+    if (info && info.cost <= enemy.move) moveTo = { x: step.x, y: step.y };
+  }
+  return { type: 'advance', moveTo };
 }
