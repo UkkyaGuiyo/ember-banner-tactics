@@ -1,13 +1,17 @@
 // terrain.js — the hand-designed map of Ember Banner Tactics and what each terrain does.
 // One character per tile. Terrain changes the plan: forest and hills shield the unit
-// standing on them, hills sharpen attacks made from them, water and ruins block movement.
+// standing on them (and forest blurs physical aim at whoever stands in it — that half
+// of the rule lives in combat.js, with the rest of the attack calculation), hills
+// sharpen attacks made from them, water and ruins block movement. The one V1 change
+// is the forest at (5,4), the centre tile Avel reaches on turn 1: standing there
+// trades one extra point of movement for real cover against the Horde's first rush.
 
 export const MAP_ROWS = [
   '..f...##....',
   '.f......f.h.',
   '....r.ww....',
   '.h..r..w.f..',
-  '....r.......',
+  '....rf......',
   '..f.r..##.f.',
   '....r....h..',
   '.f..r...f...',
