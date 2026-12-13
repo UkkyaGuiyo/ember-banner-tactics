@@ -22,8 +22,8 @@ export function planEnemyAction(enemy, units) {
       const d = manhattan(tx, ty, foe.x, foe.y);
       if (d < enemy.rangeMin || d > enemy.rangeMax) continue;
       const probe = { ...enemy, x: tx, y: ty };
-      const fc = forecastCombat(probe, foe);
-      let score = fc.damage * (fc.hit / 100);
+      const fc = forecastCombat(probe, foe, units);
+      let score = fc.damage * (fc.hitChance / 100);
       if (fc.lethal) score += 50;
       score += (foe.maxHp - foe.hp) * 0.35; // prefer weak targets
       if (!bestStrike || score > bestStrike.score) {

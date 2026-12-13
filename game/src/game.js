@@ -67,7 +67,7 @@ export function currentForecast(state) {
   const sel = state.selected;
   if (target.side === 'enemy') {
     const inRange = targetsInRange(sel, state.units).includes(target);
-    return inRange ? { kind: 'attack', ...forecastCombat(sel, target) } : null;
+    return inRange ? { kind: 'attack', ...forecastCombat(sel, target, state.units, state.phase) } : null;
   }
   if (target.side === 'player' && sel.healPower) {
     const inRange = healTargetsInRange(sel, state.units).includes(target);
@@ -126,20 +126,33 @@ export function moveSelectedTo(state, x, y) {
   return true;
 }
 
+// One strike, logged in the shared battle-log format: who struck whom, the HP
+// actually lost (never more than the target had), what the terrain blocked, and
+// on a miss the exact roll against the exact chance, so the reason is on screen.
+function logStrike(state, result) {
+  const a = result.attackerName, d = result.defenderName;
+  if (result.didHit) {
+    addLog(state, `${a} → ${d} · ${result.damageDealt} DMG${result.killed ? ' · defeated' : ''}`);
+    if (result.terrainShield > 0) addLog(state, `${result.terrainName} blocked ${result.terrainShield}`);
+  } else {
+    addLog(state, `${a} → ${d} · MISS`);
+    addLog(state, `Roll ${result.roll} > ${result.hitChance}${result.hitModifier ? ` · Forest −${-result.hitModifier}` : ''}`);
+  }
+}
+
 export function attackTarget(state, target) {
   const unit = state.selected;
   if (!unit) return;
-  const result = resolveCombat(unit, target, state.rng);
-  if (result.hit) {
-    addFloater(state, target.x, target.y, `-${result.damage}`, '#ffd34d');
-    addLog(state, `${unit.name} hits ${target.name} for ${result.damage}${result.killed ? ' — it falls!' : ''}`);
+  const result = resolveCombat(unit, target, state.rng, state.units, state.phase);
+  if (result.didHit) {
+    addFloater(state, target.x, target.y, `-${result.damageDealt}`, '#ffd34d');
     sfx.hit();
     if (result.killed) setTimeout(() => sfx.fall(), 90);
   } else {
     addFloater(state, target.x, target.y, 'MISS', '#cfd6e4');
-    addLog(state, `${unit.name} attacks ${target.name} and misses (${result.hit}% was ${result.roll}).`);
     sfx.miss();
   }
+  logStrike(state, result);
   finishUnitAction(state, unit);
 }
 
@@ -148,7 +161,7 @@ export function healTarget(state, target) {
   if (!unit) return;
   const amount = resolveHeal(unit, target);
   addFloater(state, target.x, target.y, `+${amount}`, '#7de08a');
-  addLog(state, `${unit.name} mends ${target.name} for ${amount} HP.`);
+  addLog(state, `${unit.name} → ${target.name} · +${amount} HP`);
   sfx.heal();
   finishUnitAction(state, unit);
 }
@@ -201,16 +214,15 @@ function runEnemyAction(state, enemy) {
   if (plan.moveTo) { enemy.x = plan.moveTo.x; enemy.y = plan.moveTo.y; }
   if (plan.type === 'attack' && plan.target && plan.target.alive) {
     const target = plan.target;
-    const result = resolveCombat(enemy, target, state.rng);
-    if (result.hit) {
-      addFloater(state, target.x, target.y, `-${result.damage}`, '#ff8a75');
-      addLog(state, `${enemy.role} hits ${target.name} for ${result.damage}${result.killed ? ' — she falls!' : ''}`);
+    const result = resolveCombat(enemy, target, state.rng, state.units, state.phase);
+    if (result.didHit) {
+      addFloater(state, target.x, target.y, `-${result.damageDealt}`, '#ff8a75');
       sfx.hit();
     } else {
       addFloater(state, target.x, target.y, 'MISS', '#cfd6e4');
-      addLog(state, `${enemy.role} attacks ${target.name} and misses.`);
       sfx.miss();
     }
+    logStrike(state, result);
   }
   enemy.acted = true;
 }
