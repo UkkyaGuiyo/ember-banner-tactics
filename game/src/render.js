@@ -642,7 +642,7 @@ function drawForecastPanel(ctx, state, x) {
   ctx.font = '14px system-ui, sans-serif';
   ctx.fillStyle = '#c9d2e4';
   let breakdown = '';
-  if (fc.linkBonus > 0) breakdown = `${fc.baseDamage} + ${fc.linkBonus} Banner · ${fc.supporterNames.join(' & ')}`;
+  if (fc.linkBonus > 0) breakdown = `${fc.baseDamage} + ${fc.linkBonus} Banner · ${fc.supporterNames.join(' + ')}`;
   else if (fc.hitModifier < 0) breakdown = `Physical hit ${state.selected.hit}% → ${fc.hitChance}% in forest`;
   else if (state.selected.magic) breakdown = 'Magic · terrain protection ignored';
   else if (fc.hillBonus > 0) breakdown = `Hill +${fc.hillBonus} ATK included`;
