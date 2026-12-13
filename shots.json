@@ -1,5 +1,6 @@
 [
-  { "name": "1-start.jpg", "query": "?shot=start&seed=1" },
-  { "name": "2-play.jpg", "query": "?shot=play&seed=1" },
-  { "name": "3-end.jpg", "query": "?shot=end&seed=1" }
+  { "name": "01-banner.png", "query": "" },
+  { "name": "02-mend.png", "query": "" },
+  { "name": "03-help.png", "query": "" },
+  { "name": "04-battle.png", "query": "" }
 ]
